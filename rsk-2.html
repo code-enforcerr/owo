@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Semicolon → SSN, DOB, ZIP Extractor</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+    body { margin: 0; background:#0b1220; color:#e8eefc; }
+    .wrap { max-width:900px; margin:32px auto; padding:0 16px; }
+    .card { background:#141c2f; border:1px solid #1f2a44; border-radius:16px; padding:20px; box-shadow:0 6px 20px rgba(0,0,0,.25); }
+    h1 { font-size:20px; margin:0 0 12px; }
+    .muted { color:#9fb3da; font-size:13px; }
+    textarea { width:100%; min-height:180px; box-sizing:border-box; background:#0e1526; color:#e8eefc; border:1px solid #233353; border-radius:12px; padding:12px; resize:vertical; }
+    input[type=file] { background:#0e1526; border:1px solid #233353; color:#9fb3da; border-radius:10px; padding:8px; }
+    button { background:#3b82f6; border:none; color:#fff; padding:10px 14px; border-radius:10px; cursor:pointer; font-weight:600; }
+    button:hover { filter:brightness(1.08); }
+    .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    .badge { display:inline-block; background:#0e1526; border:1px solid #233353; color:#9fb3da; padding:4px 8px; border-radius:999px; font-size:12px; }
+    .output, pre { background:#0e1526; border:1px solid #233353; border-radius:12px; padding:12px; overflow:auto; }
+    table { width:100%; border-collapse:collapse; }
+    th, td { border-bottom:1px solid #2a3b61; padding:8px 10px; text-align:left; white-space:nowrap; }
+    th { background:#0b1220; position:sticky; top:0; }
+    .err { color:#ffb4b4; white-space:pre-wrap; margin-top:8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Extract ONLY: SSN, DOB, ZIPCODE</h1>
+      <p class="muted">
+        Expected row format (semicolon <code>;</code> separated):<br>
+        <code>SSN;FIRST;[MIDDLE];LAST;ADDRESS;CITY;STATE;ZIP;...;PHONE;DOB(YYYY-MM-DD);...</code>
+      </p>
+      <div class="actions" style="margin-bottom:10px;">
+        <input type="file" id="fileInput" accept=".txt,.csv" />
+        <span id="status" class="badge">Ready</span>
+      </div>
+      <textarea id="raw" placeholder="Or paste semicolon-separated lines here..."></textarea>
+      <div class="actions" style="margin-top:12px;">
+        <button id="extractBtn">Extract</button>
+        <button id="copyLinesBtn" title="Copy the formatted lines">Copy Lines</button>
+        <button id="downloadCsvBtn" title="Download CSV">Download CSV</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:18px;">
+      <h1>Results (Table)</h1>
+      <div id="tableWrap" class="output"></div>
+      <div id="errors" class="err"></div>
+    </div>
+
+    <div class="card" style="margin-top:18px;">
+      <h1>Copy-friendly Lines</h1>
+      <pre id="linesOut"></pre>
+    </div>
+  </div>
+
+  <script>
+    // --- Helpers ---
+    function status(msg){ document.getElementById('status').textContent = msg; }
+    const onlyDigits = s => /^\d+$/.test((s||'').trim());
+    function toMMDDYYYY(s){
+      if(!s) return '';
+      const token = s.trim().split(/\s+/)[0];
+      if (/^\d{4}-\d{2}-\d{2}$/.test(token)) {
+        const [Y,M,D] = token.split('-'); return `${M}/${D}/${Y}`;
+      }
+      const d = new Date(s);
+      if (!isNaN(d)) {
+        const mm=String(d.getMonth()+1).padStart(2,'0');
+        const dd=String(d.getDate()).padStart(2,'0');
+        const yy=String(d.getFullYear());
+        return `${mm}/${dd}/${yy}`;
+      }
+      return s;
+    }
+
+    // Parse semicolon lines and extract ONLY SSN, DOB, ZIP
+    // Column assumptions (0-indexed):
+    // 0=SSN, 7=ZIP, 10=DOB
+    function parseSemicolon(text){
+      const lines = text.split(/\r?\n/).filter(l => l.trim().length);
+      const out = [];
+      const errors = [];
+      for (let i=0;i<lines.length;i++){
+        const raw = lines[i].trim();
+        const parts = raw.split(';').map(p => p.trim());
+        if (parts.length < 11) { errors.push(`Line ${i+1}: not enough fields`); continue; }
+
+        const ssn = (parts[0] || '').replace(/\D/g,'');
+        const zip = (parts[7] || '').trim();
+        const dob = toMMDDYYYY(parts[10] || '');
+
+        if (!onlyDigits(ssn) || ssn.length !== 9) { errors.push(`Line ${i+1}: invalid SSN`); continue; }
+        if (!dob) { errors.push(`Line ${i+1}: missing DOB`); continue; }
+        if (!zip) { errors.push(`Line ${i+1}: missing ZIP`); continue; }
+
+        out.push({ ssn, dob, zip });
+      }
+      return { out, errors };
+    }
+
+    function renderTable(rows){
+      if(!rows.length) return '<div class="muted">No rows extracted yet.</div>';
+      let html = '<table><thead><tr><th>SSN</th><th>DOB (MM/DD/YYYY)</th><th>ZIPCODE</th></tr></thead><tbody>';
+      for(const r of rows){
+        html += `<tr><td>${r.ssn}</td><td>${r.dob}</td><td>${r.zip}</td></tr>`;
+      }
+      html += '</tbody></table>';
+      return html;
+    }
+    function buildLines(rows){
+      // SSN, DOB, ZIPCODE
+      return rows.map(r => `${r.ssn}, ${r.dob}, ${r.zip}`).join('\n');
+    }
+    function toCSV(rows){
+      const header = ['SSN','DOB','ZIPCODE'];
+      const esc = v => `"${(v ?? '').toString().replace(/"/g,'""')}"`;
+      const body = rows.map(r => [r.ssn, r.dob, r.zip].map(esc).join(','));
+      return [header.map(esc).join(',')].concat(body).join('\r\n');
+    }
+
+    // --- UI wiring ---
+    const rawEl = document.getElementById('raw');
+    const tableWrap = document.getElementById('tableWrap');
+    const linesOut = document.getElementById('linesOut');
+    const errBox = document.getElementById('errors');
+
+    document.getElementById('fileInput').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      status('Reading…');
+      const reader = new FileReader();
+      reader.onload = ev => { rawEl.value = ev.target.result; status('Text loaded'); };
+      reader.readAsText(file);
+    });
+
+    document.getElementById('extractBtn').addEventListener('click', () => {
+      status('Parsing…');
+      errBox.textContent = '';
+      const raw = rawEl.value.trim();
+      if (!raw) { status('Paste or load a file first'); return; }
+      const { out, errors } = parseSemicolon(raw);
+      tableWrap.innerHTML = renderTable(out);
+      linesOut.textContent = buildLines(out);
+      status(`Extracted ${out.length} row(s)`);
+      if (errors.length) errBox.textContent = errors.join('\n');
+    });
+
+    document.getElementById('copyLinesBtn').addEventListener('click', async () => {
+      const txt = linesOut.textContent || '';
+      if (!txt.trim()) { status('Nothing to copy'); return; }
+      try { await navigator.clipboard.writeText(txt); status('Copied lines'); }
+      catch { status('Copy failed (clipboard blocked)'); }
+    });
+
+    document.getElementById('downloadCsvBtn').addEventListener('click', () => {
+      const raw = rawEl.value.trim();
+      if (!raw) { status('Paste or load a file first'); return; }
+      const { out } = parseSemicolon(raw);
+      if (!out.length) { status('Nothing to download'); return; }
+      const blob = new Blob([toCSV(out)], { type:'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'ssn_dob_zip.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      status('CSV downloaded');
+    });
+  </script>
+</body>
+</html>
